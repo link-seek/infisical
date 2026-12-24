@@ -41,3 +41,9 @@ variable "ci_identity_id_talos" {
   description = "CI 身份 github-ci-talos-prod 的 identityId"
   type        = string
 }
+
+variable "infisical_org_id" {
+  description = "Infisical organization id（identity 归属）"
+  type        = string
+  default     = "00f3b450-bc2a-432c-8ef8-db1f70e6dcdf"
+}

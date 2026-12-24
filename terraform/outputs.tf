@@ -15,3 +15,8 @@ output "readers" {
     }
   }
 }
+
+output "agent_identity_ids" {
+  description = "agent key -> Infisical identity id（写入对应 Deployment 的 INFISICAL_IDENTITY_ID）"
+  value       = { for k, v in infisical_identity.agent : k => v.id }
+}
