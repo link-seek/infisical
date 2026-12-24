@@ -133,8 +133,9 @@ jobs:
           print(f"== identities in org: {len(identities)}")
           for x in sorted(identities, key=lambda y: str(y["name"])):
               print(f"  {x['name']}  id={x['id']} auth={x['authMethods']}")
+          KEEP = {"ci-writer", "Instance Admin Identity"}
           legacy = [x for x in identities
-                    if x["name"] != "ci-writer" and not str(x["name"]).startswith("infisical-reader-")]
+                    if x["name"] not in KEEP and not str(x["name"]).startswith("infisical-reader-")]
           print("== legacy (candidates for delete):", [x["name"] for x in legacy])
           if APPLY:
               for x in legacy:
