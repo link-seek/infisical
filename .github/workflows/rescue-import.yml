@@ -119,20 +119,33 @@ jobs:
               print(f"PID_{slug.replace('-','_')}='{m.get(slug,'')}'")
           PY
           source /tmp/projids.sh
-          imp() { # key project_id scoped_id auth_id
-            local k="$1" pid="$2" sid="$3" aid="$4"
+          STATE="$(terraform -chdir=terraform state list 2>/dev/null || true)"
+          has() { grep -qF "$1" <<<"$STATE"; }
+          imp() { # key project_id scoped_identity_id
+            local k="$1" pid="$2" sid="$3"
             [ -n "$pid" ] || { echo "FAIL: project id empty for $k"; exit 1; }
-            terraform -chdir=terraform import "infisical_project_scoped_identity.reader[\"$k\"]" "$pid,$sid"
-            terraform -chdir=terraform import "infisical_identity_kubernetes_auth.reader[\"$k\"]" "$aid"
+            local a1 a2
+            a1="infisical_project_scoped_identity.reader[\"$k\"]"
+            a2="infisical_identity_kubernetes_auth.reader[\"$k\"]"
+            if ! has "$a1"; then
+              terraform -chdir=terraform import "$a1" "$pid,$sid"
+            else
+              echo "skip (in state): $a1"
+            fi
+            if ! has "$a2"; then
+              terraform -chdir=terraform import "$a2" "$sid"
+            else
+              echo "skip (in state): $a2"
+            fi
           }
-          imp boss-test   "$PID_platform_opencode_boss_test" 384d7eb7-3be5-4286-bf29-97cabcaac88a 30ee3367-8221-4b41-8e2a-fd7766555a88
-          imp cognee      "$PID_platform_cognee"             71e0687e-058b-454e-b068-68d2485017ca 300ae541-754c-40b0-98b2-333da5b204ec
-          imp cognee-broker "$PID_platform_cognee_broker"    7e8c8bb2-f7c2-40c8-87ae-eec0d5252a66 709f2610-d33b-4ff8-9ad9-0cd1e4fed7f3
-          imp go-proxy    "$PID_platform_go_proxy"           d0609d1d-32a2-4f72-8c08-79d2b919d69d 7d00c993-deee-458d-816a-117f6231b6a4
-          imp team        "$PID_platform_opencode_team"      3b2e80f8-e4b4-4127-85cc-45f62acef254 ecaa2d3a-a94c-4e82-8add-4b3daa79120b
-          imp tunnel      "$PID_platform_opencode_tunnel"    168bc805-be99-4506-8802-df918e94b46d 5934d297-0d2a-465b-be7e-fcc0725d26e5
-          imp xieyucheng  "$PID_platform_opencode_xieyucheng" 37e6e207-914d-4071-94d2-1a071e9559cb 4ad5d2b8-e265-48da-938c-c8ac669a25ba
-          imp yingxin     "$PID_platform_opencode_yingxin"    982eeed9-4377-4a39-b422-ebe9ab70b095 5e188540-5a8d-475f-8972-aeed4dd070ff
+          imp boss-test   "$PID_platform_opencode_boss_test" 384d7eb7-3be5-4286-bf29-97cabcaac88a
+          imp cognee      "$PID_platform_cognee"             71e0687e-058b-454e-b068-68d2485017ca
+          imp cognee-broker "$PID_platform_cognee_broker"    7e8c8bb2-f7c2-40c8-87ae-eec0d5252a66
+          imp go-proxy    "$PID_platform_go_proxy"           d0609d1d-32a2-4f72-8c08-79d2b919d69d
+          imp team        "$PID_platform_opencode_team"      3b2e80f8-e4b4-4127-85cc-45f62acef254
+          imp tunnel      "$PID_platform_opencode_tunnel"    168bc805-be99-4506-8802-df918e94b46d
+          imp xieyucheng  "$PID_platform_opencode_xieyucheng" 37e6e207-914d-4071-94d2-1a071e9559cb
+          imp yingxin     "$PID_platform_opencode_yingxin"    982eeed9-4377-4a39-b422-ebe9ab70b095
           echo IMPORT_DONE
       - name: plan（应为无变更）
         run: |
