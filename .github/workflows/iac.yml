@@ -31,6 +31,9 @@ jobs:
       TF_IN_AUTOMATION: "1"
       AWS_ACCESS_KEY_ID: ${{ secrets.HUAWEI_AK }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.HUAWEI_SK }}
+      # 华为云 OBS 与 AWS SDK v2 默认 CRC/流式校验不兼容（PutObject 会 400 XAmzContentSHA256Mismatch）
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
       TF_VAR_infisical_client_id: ${{ secrets.INFISICAL_CI_CLIENT_ID }}
       TF_VAR_infisical_client_secret: ${{ secrets.INFISICAL_CI_CLIENT_SECRET }}
     steps:
