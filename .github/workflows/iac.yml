@@ -33,6 +33,8 @@ jobs:
       AWS_REQUEST_CHECKSUM_CALCULATION: when_required
       AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
       TF_VAR_infisical_identity_id: ${{ vars.INFISICAL_OIDC_IDENTITY_ID }}
+      TF_VAR_ci_identity_id_infisical: ${{ vars.INFISICAL_OIDC_IDENTITY_ID }}
+      TF_VAR_ci_identity_id_talos: ${{ vars.INFISICAL_CI_IDENTITY_TALOS_PROD }}
     steps:
       - uses: actions/checkout@v4
       - name: 闸门
