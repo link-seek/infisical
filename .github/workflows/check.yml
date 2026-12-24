@@ -1,0 +1,24 @@
+name: check
+# PR 闸门：HCL 格式 + provider schema 校验（不连 Infisical，不需要凭据）。
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.3"
+      - name: fmt
+        run: terraform fmt -check -diff -recursive terraform
+      - name: validate
+        run: |
+          set -euo pipefail
+          terraform -chdir=terraform init -backend=false -input=false -no-color
+          terraform -chdir=terraform validate -no-color

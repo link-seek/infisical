@@ -1,2 +1,31 @@
-# infisical
-Infisical 控制面声明：项目 / 身份 / 权限 / 认证（Terraform）
+# link-seek/infisical
+
+Infisical 控制面的声明源：项目身份 / 权限 / 认证方式（Terraform）。
+
+| 层 | 仓 | 内容 |
+|---|---|---|
+| 值声明（写入口） | `link-seek/talos-prod` | environment secret `INFISICAL_WRITE_BATCH` + `infisical-write-values` / `infisical-coldstart` 流水线 |
+| 同步清单 | `link-seek/k8s-platform`（+ 应用仓 CR） | operator、`InfisicalAuth`、`InfisicalStaticSecret` |
+| **身份/权限/认证（本仓）** | `link-seek/infisical` | `terraform/`：project 身份、项目级角色、Kubernetes Auth |
+
+## 原则
+
+- **不放值**：没有 secret 值、没有 clientSecret；身份凭据走 Kubernetes Auth（operator 用短时 SA token）
+- **只放控制面**：`terraform/readers.tf` 每个消费方一条声明：`project_slug` + `namespace`
+- **命名约定**（由 key 派生，与 k8s-platform 的 SA/Secret/CR 对齐）：
+  - identity `infisical-reader-<key>`（project-scoped，只能访问自己那个 project）
+  - ServiceAccount `infisical-reader-<key>`（同 namespace，由 k8s-platform 建）
+  - identityId Secret `infisical-identity-<key>`（key `identityId`，apply 后由 `iac` 流水线写入）
+- **状态**：OBS `linkseek` 桶 `iac/infisical/terraform.tfstate`，不入仓
+
+## 流水线
+
+| 文件 | 触发 | 作用 |
+|---|---|---|
+| `.github/workflows/check.yml` | PR / push main | `terraform fmt -check` + `validate`（无凭据） |
+| `.github/workflows/iac.yml` | `workflow_dispatch` `action=plan\|apply` | 进 tailnet → 现签 kubeconfig → port-forward svc/infisical → `terraform plan/apply`；apply 后把 `identityId` 写入各 ns Secret。apply 需 environment `infisical-prod` 审批 + `confirm=CONFIRM` |
+
+## 依赖（在 k8s-platform）
+
+- `infisical/infisical-token-reviewer`：ServiceAccount + `system:auth-delegator` 绑定 + token Secret（Infisical 调 TokenReview 用）
+- 每个 reader 的 `infisical-reader-<key>` ServiceAccount

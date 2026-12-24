@@ -1,0 +1,146 @@
+name: iac
+# Infisical 控制面 Terraform：plan（只读）/ apply（environment 审批 + confirm）。
+# 连接方式：tailnet → 现签 admin kubeconfig → port-forward svc/infisical → provider 连 127.0.0.1:18080。
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "plan | apply"
+        type: choice
+        options: [plan, apply]
+        default: plan
+        required: true
+      confirm:
+        description: "apply 时必须输入 CONFIRM"
+        type: string
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: infisical-iac
+  cancel-in-progress: false
+env:
+  # 跟随 link-seek/talos-prod 的 talos/version（升级 Talos 后同步改这里）
+  TALOS_VERSION: v1.14.7
+jobs:
+  iac:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: infisical-prod
+    env:
+      TF_IN_AUTOMATION: "1"
+      AWS_ACCESS_KEY_ID: ${{ secrets.HUAWEI_AK }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.HUAWEI_SK }}
+      TF_VAR_infisical_client_id: ${{ secrets.INFISICAL_CI_CLIENT_ID }}
+      TF_VAR_infisical_client_secret: ${{ secrets.INFISICAL_CI_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 闸门
+        env:
+          ACTION: ${{ inputs.action }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          if [ "$ACTION" = "apply" ]; then
+            [ "$CONFIRM" = "CONFIRM" ] || { echo "FAIL: apply 必须 confirm=CONFIRM"; exit 1; }
+          fi
+          echo "action=$ACTION"
+      - name: tailnet
+        env:
+          TS_API_KEY: ${{ secrets.TS_API_KEY }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://tailscale.com/install.sh | sh
+          KEY="$(curl -sS -m 30 -X POST -H "Authorization: Bearer $(printf '%s' "${TS_API_KEY:-}" | tr -d '\r\n ')" \
+            -H 'Content-Type: application/json' \
+            -d '{"capabilities":{"devices":{"create":{"reusable":false,"ephemeral":true,"preauthorized":true,"tags":["tag:github"]}}},"expirySeconds":1800}' \
+            https://api.tailscale.com/api/v2/tailnet/-/keys | python3 -c 'import json,sys;print(json.load(sys.stdin).get("key",""))')"
+          [ -n "$KEY" ] || { echo "FAIL: mint key"; exit 1; }
+          echo "::add-mask::$KEY"
+          sudo tailscale up --authkey="$KEY" --hostname="ci-infisical-iac-$GITHUB_RUN_ID" --accept-routes=false --accept-dns=false
+      - name: kubeconfig
+        env:
+          TALOSCONFIG_B64: ${{ secrets.TALOSCONFIG_B64 }}
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/siderolabs/talos/releases/download/${TALOS_VERSION}/talosctl-linux-amd64" -o /usr/local/bin/talosctl
+          chmod +x /usr/local/bin/talosctl
+          mkdir -p ~/.talos
+          printf '%s' "$TALOSCONFIG_B64" | base64 -d > ~/.talos/config
+          chmod 600 ~/.talos/config
+          CP="$(python3 scripts/talnet-ip.py talos-poc-cp)"
+          talosctl -e "$CP" -n "$CP" kubeconfig /tmp/admin.kubeconfig
+          sed -i "s|https://192.168.1.76:6443|https://${CP}:6443|g" /tmp/admin.kubeconfig
+          chmod 600 /tmp/admin.kubeconfig
+          echo "KUBECONFIG=/tmp/admin.kubeconfig" >> "$GITHUB_ENV"
+      - name: k8s auth 输入（集群 CA + token reviewer JWT）
+        run: |
+          set -euo pipefail
+          CA="$(kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d)"
+          JWT="$(kubectl -n infisical get secret infisical-token-reviewer -o jsonpath='{.data.token}' | base64 -d)"
+          [ -n "$CA" ] || { echo "FAIL: 取不到 kube-apiserver CA"; exit 1; }
+          [ -n "$JWT" ] || { echo "FAIL: 缺 infisical/infisical-token-reviewer Secret（先合 k8s-platform 清单）"; exit 1; }
+          echo "::add-mask::$JWT"
+          {
+            echo 'TF_VAR_kubernetes_ca_certificate<<__X__'
+            printf '%s\n' "$CA"
+            echo '__X__'
+            echo 'TF_VAR_token_reviewer_jwt<<__X__'
+            printf '%s\n' "$JWT"
+            echo '__X__'
+          } >> "$GITHUB_ENV"
+      - name: port-forward（svc/infisical → 127.0.0.1:18080）
+        run: |
+          set -euo pipefail
+          kubectl -n infisical port-forward svc/infisical 18080:8080 >/tmp/pf.log 2>&1 &
+          for i in $(seq 1 40); do
+            if curl -sf -m 3 http://127.0.0.1:18080/api/status >/dev/null; then
+              echo "api ready after $((i * 2))s"
+              exit 0
+            fi
+            sleep 2
+          done
+          cat /tmp/pf.log || true
+          echo "FAIL: port-forward API 未就绪"
+          exit 1
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.3"
+      - name: init
+        run: terraform -chdir=terraform init -input=false -no-color
+      - name: plan
+        run: |
+          set -o pipefail
+          terraform -chdir=terraform plan -input=false -no-color -out=tfplan | tee /tmp/plan.txt
+          {
+            echo '### terraform plan'
+            echo '```'
+            grep -E "will be created|will be updated|will be replaced|will be destroyed|No changes|Plan:" /tmp/plan.txt || tail -40 /tmp/plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: apply
+        if: inputs.action == 'apply'
+        run: terraform -chdir=terraform apply -input=false -no-color tfplan
+      - name: 写 identityId Secret（各 ns）
+        if: inputs.action == 'apply'
+        run: |
+          set -euo pipefail
+          terraform -chdir=terraform output -json identity_ids > /tmp/ids.json
+          terraform -chdir=terraform output -json readers > /tmp/readers.json
+          python3 - <<'PY' > /tmp/identity-secrets.yaml
+          import base64, json
+          ids = json.load(open("/tmp/ids.json"))
+          readers = json.load(open("/tmp/readers.json"))
+          for k, r in sorted(readers.items()):
+              print("---")
+              print("apiVersion: v1")
+              print("kind: Secret")
+              print("metadata:")
+              print(f"  name: {r['secret']}")
+              print(f"  namespace: {r['namespace']}")
+              print("type: Opaque")
+              print("data:")
+              print(f"  identityId: {base64.b64encode(ids[k].encode()).decode()}")
+          PY
+          kubectl apply -f /tmp/identity-secrets.yaml
+          echo "IDENTITY_SECRETS_OK readers=$(python3 -c 'import json;print(len(json.load(open("/tmp/readers.json"))))')"
