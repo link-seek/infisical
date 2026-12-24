@@ -1,0 +1,141 @@
+name: rescue-import
+# 一次性：把 iac apply 已创建但 state 未保存的 16 个资源 import 回 state（用完即删）。
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "输入 CONFIRM"
+        type: string
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: infisical-iac
+  cancel-in-progress: false
+env:
+  TALOS_VERSION: v1.14.7
+jobs:
+  rescue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: infisical-prod
+    env:
+      TF_IN_AUTOMATION: "1"
+      AWS_ACCESS_KEY_ID: ${{ secrets.HUAWEI_AK }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.HUAWEI_SK }}
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      TF_VAR_infisical_client_id: ${{ secrets.INFISICAL_CI_CLIENT_ID }}
+      TF_VAR_infisical_client_secret: ${{ secrets.INFISICAL_CI_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 闸门
+        run: |
+          [ "${{ inputs.confirm }}" = "CONFIRM" ] || { echo "FAIL: confirm=CONFIRM"; exit 1; }
+      - name: tailnet
+        env:
+          TS_API_KEY: ${{ secrets.TS_API_KEY }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://tailscale.com/install.sh | sh
+          KEY="$(curl -sS -m 30 -X POST -H "Authorization: Bearer $(printf '%s' "${TS_API_KEY:-}" | tr -d '\r\n ')" \
+            -H 'Content-Type: application/json' \
+            -d '{"capabilities":{"devices":{"create":{"reusable":false,"ephemeral":true,"preauthorized":true,"tags":["tag:github"]}}},"expirySeconds":1800}' \
+            https://api.tailscale.com/api/v2/tailnet/-/keys | python3 -c 'import json,sys;print(json.load(sys.stdin).get("key",""))')"
+          [ -n "$KEY" ] || { echo "FAIL: mint key"; exit 1; }
+          echo "::add-mask::$KEY"
+          sudo tailscale up --authkey="$KEY" --hostname="ci-inf-rescue-$GITHUB_RUN_ID" --accept-routes=false --accept-dns=false
+      - name: kubeconfig
+        env:
+          TALOSCONFIG_B64: ${{ secrets.TALOSCONFIG_B64 }}
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/siderolabs/talos/releases/download/${TALOS_VERSION}/talosctl-linux-amd64" -o /usr/local/bin/talosctl
+          chmod +x /usr/local/bin/talosctl
+          mkdir -p ~/.talos
+          printf '%s' "$TALOSCONFIG_B64" | base64 -d > ~/.talos/config
+          chmod 600 ~/.talos/config
+          CP="$(python3 scripts/talnet-ip.py talos-poc-cp)"
+          talosctl -e "$CP" -n "$CP" kubeconfig /tmp/admin.kubeconfig
+          sed -i "s|https://192.168.1.76:6443|https://${CP}:6443|g" /tmp/admin.kubeconfig
+          chmod 600 /tmp/admin.kubeconfig
+          echo "KUBECONFIG=/tmp/admin.kubeconfig" >> "$GITHUB_ENV"
+      - name: k8s auth 输入
+        run: |
+          set -euo pipefail
+          CA="$(kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d)"
+          JWT="$(kubectl -n infisical get secret infisical-token-reviewer -o jsonpath='{.data.token}' | base64 -d)"
+          [ -n "$CA" ] && [ -n "$JWT" ] || { echo "FAIL: CA/JWT 缺失"; exit 1; }
+          echo "::add-mask::$JWT"
+          {
+            echo 'TF_VAR_kubernetes_ca_certificate<<__X__'
+            printf '%s\n' "$CA"
+            echo '__X__'
+            echo 'TF_VAR_token_reviewer_jwt<<__X__'
+            printf '%s\n' "$JWT"
+            echo '__X__'
+          } >> "$GITHUB_ENV"
+      - name: port-forward
+        run: |
+          set -euo pipefail
+          kubectl -n infisical port-forward svc/infisical 18080:8080 >/tmp/pf.log 2>&1 &
+          for i in $(seq 1 40); do
+            if curl -sf -m 3 http://127.0.0.1:18080/api/status >/dev/null; then echo "api ready"; exit 0; fi
+            sleep 2
+          done
+          cat /tmp/pf.log || true; exit 1
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.3"
+      - name: init
+        run: terraform -chdir=terraform init -input=false -no-color
+      - name: import（8 project_scoped_identity + 8 k8s auth）
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' > /tmp/projids.sh
+          import json, os, urllib.request
+          API = "http://127.0.0.1:18080"
+          def post(path, body):
+              req = urllib.request.Request(API + path, data=json.dumps(body).encode(), method="POST",
+                                           headers={"Content-Type": "application/json"})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return json.load(r)
+          for p in ("/api/v1/auth/universal-auth/login", "/api/v2/auth/universal-auth/login", "/api/v3/auth/universal-auth/login"):
+              try:
+                  b = post(p, {"clientId": os.environ["TF_VAR_infisical_client_id"],
+                               "clientSecret": os.environ["TF_VAR_infisical_client_secret"]})
+                  tok = b.get("accessToken") or b.get("token") or (b.get("data") or {}).get("token")
+                  if tok: break
+              except Exception:
+                  continue
+          else:
+              raise SystemExit("login failed")
+          req = urllib.request.Request(API + "/api/v1/workspace", headers={"Authorization": "Bearer " + tok})
+          with urllib.request.urlopen(req, timeout=30) as r:
+              w = json.load(r)
+          m = {x["slug"]: (x.get("id") or x.get("_id")) for x in (w.get("workspaces") or [])}
+          for slug in ["platform-opencode-boss-test","platform-cognee","platform-cognee-broker","platform-go-proxy",
+                       "platform-opencode-team","platform-opencode-tunnel","platform-opencode-xieyucheng","platform-opencode-yingxin"]:
+              print(f"PID_{slug.replace('-','_')}='{m.get(slug,'')}'")
+          PY
+          source /tmp/projids.sh
+          imp() { # key project_id scoped_id auth_id
+            local k="$1" pid="$2" sid="$3" aid="$4"
+            [ -n "$pid" ] || { echo "FAIL: project id empty for $k"; exit 1; }
+            terraform -chdir=terraform import "infisical_project_scoped_identity.reader[\"$k\"]" "$pid,$sid"
+            terraform -chdir=terraform import "infisical_identity_kubernetes_auth.reader[\"$k\"]" "$aid"
+          }
+          imp boss-test   "$PID_platform_opencode_boss_test" 384d7eb7-3be5-4286-bf29-97cabcaac88a 30ee3367-8221-4b41-8e2a-fd7766555a88
+          imp cognee      "$PID_platform_cognee"             71e0687e-058b-454e-b068-68d2485017ca 300ae541-754c-40b0-98b2-333da5b204ec
+          imp cognee-broker "$PID_platform_cognee_broker"    7e8c8bb2-f7c2-40c8-87ae-eec0d5252a66 709f2610-d33b-4ff8-9ad9-0cd1e4fed7f3
+          imp go-proxy    "$PID_platform_go_proxy"           d0609d1d-32a2-4f72-8c08-79d2b919d69d 7d00c993-deee-458d-816a-117f6231b6a4
+          imp team        "$PID_platform_opencode_team"      3b2e80f8-e4b4-4127-85cc-45f62acef254 ecaa2d3a-a94c-4e82-8add-4b3daa79120b
+          imp tunnel      "$PID_platform_opencode_tunnel"    168bc805-be99-4506-8802-df918e94b46d 5934d297-0d2a-465b-be7e-fcc0725d26e5
+          imp xieyucheng  "$PID_platform_opencode_xieyucheng" 37e6e207-914d-4071-94d2-1a071e9559cb 4ad5d2b8-e265-48da-938c-c8ac669a25ba
+          imp yingxin     "$PID_platform_opencode_yingxin"    982eeed9-4377-4a39-b422-ebe9ab70b095 5e188540-5a8d-475f-8972-aeed4dd070ff
+          echo IMPORT_DONE
+      - name: plan（应为无变更）
+        run: |
+          set -o pipefail
+          terraform -chdir=terraform plan -input=false -no-color -out=tfplan | tee /tmp/plan.txt
+          grep -E "No changes|Plan:" /tmp/plan.txt || true
