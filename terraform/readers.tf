@@ -43,27 +43,12 @@ locals {
   }
 }
 
-data "infisical_projects_list" "readers" {
-  slugs = distinct([for r in values(local.readers) : r.project_slug])
-}
-
-locals {
-  project_ids = { for p in data.infisical_projects_list.readers.projects : p.slug => p.id }
-}
-
 resource "infisical_project_scoped_identity" "reader" {
   for_each = local.readers
 
-  project_id = local.project_ids[each.value.project_slug]
+  project_id = infisical_project.managed[each.value.project_slug].id
   name       = "infisical-reader-${each.key}"
   roles      = [{ role_slug = "viewer" }]
-
-  lifecycle {
-    precondition {
-      condition     = contains(keys(local.project_ids), each.value.project_slug)
-      error_message = "project ${each.value.project_slug} 不在 Infisical（检查 project_slug 或先建 project）"
-    }
-  }
 }
 
 resource "infisical_identity_kubernetes_auth" "reader" {
