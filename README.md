@@ -35,3 +35,30 @@ Infisical 控制面的声明源：项目身份 / 权限 / 认证方式（Terrafo
 - CI 身份：`github-ci-infisical`（org admin，OIDC Auth，bound subject = `repo:link-seek@307812677/infisical@1509543216:environment:infisical-prod`，audience = `https://github.com/link-seek`）
 - workflow 需 `permissions: id-token: write`；在 `environment: infisical-prod` 的 job 里现取 GitHub OIDC JWT → `INFISICAL_AUTH_JWT`，identityId 来自 environment variable `INFISICAL_OIDC_IDENTITY_ID`
 - 唯一的 bootstrap 例外：`link-seek/talos-prod` 的 `infisical-coldstart` `stage=bootstrap` 用 `INFISICAL_ADMIN_PASSWORD`（实例管理员，break-glass）创建/更新这两个 OIDC 身份并写回 variable（`github-ci-infisical` / `github-ci-talos-prod`），随后不再使用管理员凭据
+
+## Agent 读取密钥（Kubernetes Auth，常驻）
+
+- 身份：`opencode-xieyucheng`（`agents.tf`，org role member），Kubernetes Auth 只允许 ns `opencode-xieyucheng` + SA `opencode-xieyucheng-agent`（Deployment 用的 SA）
+- 权限：8 个 project 的 **viewer**（只读）；无 clientSecret
+- identityId 通过 Deployment env `INFISICAL_IDENTITY_ID` 注入；API 地址 `http://infisical.infisical.svc.cluster.local:8080`
+
+```python
+# 在 opencode-xieyucheng Pod 内：登录拿 accessToken，再按 project slug 读 secret
+import json, os, urllib.request
+HOST = os.environ.get("INFISICAL_HOST", "http://infisical.infisical.svc.cluster.local:8080")
+ID = os.environ["INFISICAL_IDENTITY_ID"]
+SA = open("/var/run/secrets/kubernetes.io/serviceaccount/token").read()
+def post(path, body):
+    req = urllib.request.Request(HOST + path, data=json.dumps(body).encode(), method="POST",
+        headers={"Content-Type": "application/json"})
+    return json.load(urllib.request.urlopen(req, timeout=30))
+def get(path, token):
+    req = urllib.request.Request(HOST + path, headers={"Authorization": "Bearer " + token})
+    return json.load(urllib.request.urlopen(req, timeout=30))
+tok = post("/api/v1/auth/kubernetes-auth/login", {"identityId": ID, "jwt": SA})["accessToken"]
+ws = {w["slug"]: w["id"] for w in get("/api/v1/projects", tok)["projects"]}
+pid = ws["platform-cognee"]
+secrets = get(f"/api/v3/secrets/raw?workspaceId={pid}&environment=prod&secretPath=/", tok)["secrets"]
+print({s["secretKey"] for s in secrets})          # 只列 key 名
+# val = next(s["secretValue"] for s in secrets if s["secretKey"] == "SOME_KEY")
+```
