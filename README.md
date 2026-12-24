@@ -29,3 +29,9 @@ Infisical 控制面的声明源：项目身份 / 权限 / 认证方式（Terrafo
 
 - `infisical/infisical-token-reviewer`：ServiceAccount + `system:auth-delegator` 绑定 + token Secret（Infisical 调 TokenReview 用）
 - 每个 reader 的 `infisical-reader-<key>` ServiceAccount
+
+## 认证（OIDC，无长期 Infisical secret）
+
+- CI 身份：`github-ci-infisical`（org admin，OIDC Auth，bound subject = `repo:link-seek@307812677/infisical@1509543216:environment:infisical-prod`，audience = `https://github.com/link-seek`）
+- workflow 需 `permissions: id-token: write`；在 `environment: infisical-prod` 的 job 里现取 GitHub OIDC JWT → `INFISICAL_AUTH_JWT`，identityId 来自 environment variable `INFISICAL_OIDC_IDENTITY_ID`
+- 唯一的 bootstrap 例外：`link-seek/talos-prod` 的 `infisical-coldstart` `stage=bootstrap` 用 `INFISICAL_ADMIN_PASSWORD`（实例管理员，break-glass）创建/更新这两个 OIDC 身份并写回 variable（`github-ci-infisical` / `github-ci-talos-prod`），随后不再使用管理员凭据

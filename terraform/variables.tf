@@ -4,16 +4,9 @@ variable "infisical_host" {
   default     = "http://127.0.0.1:18080"
 }
 
-variable "infisical_client_id" {
-  description = "ci-writer 的 Universal Auth clientId（GitHub environment secret）"
+variable "infisical_identity_id" {
+  description = "GitHub OIDC CI 身份的 identityId（environment variable INFISICAL_OIDC_IDENTITY_ID；JWT 走 INFISICAL_AUTH_JWT）"
   type        = string
-  sensitive   = true
-}
-
-variable "infisical_client_secret" {
-  description = "ci-writer 的 Universal Auth clientSecret（GitHub environment secret）"
-  type        = string
-  sensitive   = true
 }
 
 variable "kubernetes_host" {

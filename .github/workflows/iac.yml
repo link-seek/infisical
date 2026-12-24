@@ -16,12 +16,10 @@ on:
         default: ""
 permissions:
   contents: read
+  id-token: write
 concurrency:
   group: infisical-iac
   cancel-in-progress: false
-env:
-  # 跟随 link-seek/talos-prod 的 talos/version（升级 Talos 后同步改这里）
-  TALOS_VERSION: v1.14.7
 jobs:
   iac:
     runs-on: ubuntu-latest
@@ -34,8 +32,7 @@ jobs:
       # 华为云 OBS 与 AWS SDK v2 默认 CRC/流式校验不兼容（PutObject 会 400 XAmzContentSHA256Mismatch）
       AWS_REQUEST_CHECKSUM_CALCULATION: when_required
       AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-      TF_VAR_infisical_client_id: ${{ secrets.INFISICAL_CI_CLIENT_ID }}
-      TF_VAR_infisical_client_secret: ${{ secrets.INFISICAL_CI_CLIENT_SECRET }}
+      TF_VAR_infisical_identity_id: ${{ vars.INFISICAL_OIDC_IDENTITY_ID }}
     steps:
       - uses: actions/checkout@v4
       - name: 闸门
@@ -66,7 +63,9 @@ jobs:
           TALOSCONFIG_B64: ${{ secrets.TALOSCONFIG_B64 }}
         run: |
           set -euo pipefail
-          curl -fsSL "https://github.com/siderolabs/talos/releases/download/${TALOS_VERSION}/talosctl-linux-amd64" -o /usr/local/bin/talosctl
+          # 跟 talos-prod 的 talos/version 对齐（运行时取，不再写死）
+          V="$(curl -fsSL https://raw.githubusercontent.com/link-seek/talos-prod/main/talos/version | tr -d '\r\n')"
+          curl -fsSL "https://github.com/siderolabs/talos/releases/download/${V}/talosctl-linux-amd64" -o /usr/local/bin/talosctl
           chmod +x /usr/local/bin/talosctl
           mkdir -p ~/.talos
           printf '%s' "$TALOSCONFIG_B64" | base64 -d > ~/.talos/config
@@ -106,6 +105,14 @@ jobs:
           cat /tmp/pf.log || true
           echo "FAIL: port-forward API 未就绪"
           exit 1
+      - name: GitHub OIDC → Infisical JWT
+        run: |
+          set -euo pipefail
+          JWT=$(curl -fsS -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https://github.com/link-seek" \
+            | python3 -c 'import json,sys;print(json.load(sys.stdin)["value"])')
+          echo "::add-mask::$JWT"
+          echo "INFISICAL_AUTH_JWT=$JWT" >> "$GITHUB_ENV"
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.17.3"
