@@ -31,3 +31,13 @@ variable "token_reviewer_jwt_version" {
   type        = number
   default     = 1
 }
+
+variable "ci_identity_id_infisical" {
+  description = "CI 身份 github-ci-infisical 的 identityId"
+  type        = string
+}
+
+variable "ci_identity_id_talos" {
+  description = "CI 身份 github-ci-talos-prod 的 identityId"
+  type        = string
+}
