@@ -8,11 +8,11 @@
 #   identityId Secret = infisical-identity-<key>（key: identityId；apply 后由 CI 写入）
 locals {
   readers = {
-    boss-test     = {
+    boss-test = {
       project_slug = "platform-opencode-boss-test"
       namespace    = "opencode-boss-test"
     }
-    cognee        = {
+    cognee = {
       project_slug = "platform-cognee"
       namespace    = "cognee-trial"
     }
@@ -20,23 +20,23 @@ locals {
       project_slug = "platform-cognee-broker"
       namespace    = "cognee-trial"
     }
-    go-proxy      = {
+    go-proxy = {
       project_slug = "platform-go-proxy"
       namespace    = "gateway"
     }
-    team          = {
+    team = {
       project_slug = "platform-opencode-team"
       namespace    = "opencode-team"
     }
-    tunnel        = {
+    tunnel = {
       project_slug = "platform-opencode-tunnel"
       namespace    = "gateway"
     }
-    xieyucheng    = {
+    xieyucheng = {
       project_slug = "platform-opencode-xieyucheng"
       namespace    = "opencode-xieyucheng"
     }
-    yingxin       = {
+    yingxin = {
       project_slug = "platform-opencode-yingxin"
       namespace    = "opencode-yingxin"
     }
