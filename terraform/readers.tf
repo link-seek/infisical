@@ -20,6 +20,10 @@ locals {
       project_slug = "platform-cognee-broker"
       namespace    = "cognee-trial"
     }
+    dsh-xieyucheng = {
+      project_slug = "platform-opencode-xieyucheng"
+      namespace    = "dsh-xieyucheng"
+    }
     go-proxy = {
       project_slug = "platform-go-proxy"
       namespace    = "gateway"
