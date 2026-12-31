@@ -52,35 +52,22 @@ jobs:
         with:
           oauth_credentials: ${{ secrets.TS_OAUTH_CREDENTIALS }}
           hostname: ci-infisical-iac-${{ github.run_id }}
-      - name: kubeconfig（CI token，不再依赖 Talos CA）
+      - name: kubeconfig
         env:
-          CI_KUBE_TOKEN: ${{ secrets.CI_KUBE_TOKEN }}
-          CI_KUBE_CA: ${{ secrets.CI_KUBE_CA }}
-          CI_KUBE_SERVER: ${{ vars.CI_KUBE_SERVER }}
+          TALOSCONFIG_B64: ${{ secrets.TALOSCONFIG_B64 }}
         run: |
           set -euo pipefail
-          [ -n "${CI_KUBE_TOKEN:-}" ] || { echo "FAIL: 缺 CI_KUBE_TOKEN"; exit 1; }
-          [ -n "${CI_KUBE_CA:-}" ] || { echo "FAIL: 缺 CI_KUBE_CA"; exit 1; }
-          SERVER="${CI_KUBE_SERVER:-100.93.119.21}"
-          python3 - "$SERVER" <<'PY'
-          import base64, os, sys
-          ca = os.environ["CI_KUBE_CA"].strip()
-          token = os.environ["CI_KUBE_TOKEN"].strip()
-          base64.b64decode(ca)
-          open("/tmp/admin.kubeconfig", "w").write(
-              "apiVersion: v1\nkind: Config\nclusters:\n- name: ci\n  cluster:\n"
-              f"    server: https://{sys.argv[1]}:6443\n"
-              f"    certificate-authority-data: {ca}\n"
-              "users:\n- name: ci\n  user:\n"
-              f"    token: {token}\n"
-              "contexts:\n- name: ci\n  context:\n    cluster: ci\n    user: ci\n"
-              "current-context: ci\n"
-          )
-          PY
+          # 跟 talos-prod 的 talos/version 对齐（运行时取，不再写死）
+          V="$(curl -fsSL https://raw.githubusercontent.com/link-seek/talos-prod/main/talos/version | tr -d '\r\n')"
+          curl -fsSL "https://github.com/siderolabs/talos/releases/download/${V}/talosctl-linux-amd64" -o /usr/local/bin/talosctl
+          chmod +x /usr/local/bin/talosctl
+          mkdir -p ~/.talos
+          printf '%s' "$TALOSCONFIG_B64" | base64 -d > ~/.talos/config
+          chmod 600 ~/.talos/config
+          CP="$(python3 scripts/talnet-ip.py talos-poc-cp)"
+          talosctl -e "$CP" -n "$CP" kubeconfig /tmp/admin.kubeconfig
+          sed -i "s|https://192.168.1.76:6443|https://${CP}:6443|g" /tmp/admin.kubeconfig
           chmod 600 /tmp/admin.kubeconfig
-          echo "::add-mask::${CI_KUBE_TOKEN}"
-          export KUBECONFIG=/tmp/admin.kubeconfig
-          kubectl --request-timeout=30s auth whoami
           echo "KUBECONFIG=/tmp/admin.kubeconfig" >> "$GITHUB_ENV"
       - name: k8s auth 输入（集群 CA + token reviewer JWT）
         run: |
