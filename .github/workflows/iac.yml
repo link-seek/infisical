@@ -48,18 +48,10 @@ jobs:
           fi
           echo "action=$ACTION"
       - name: tailnet
-        env:
-          TS_API_KEY: ${{ secrets.TS_API_KEY }}
-        run: |
-          set -euo pipefail
-          curl -fsSL https://tailscale.com/install.sh | sh
-          KEY="$(curl -sS -m 30 -X POST -H "Authorization: Bearer $(printf '%s' "${TS_API_KEY:-}" | tr -d '\r\n ')" \
-            -H 'Content-Type: application/json' \
-            -d '{"capabilities":{"devices":{"create":{"reusable":false,"ephemeral":true,"preauthorized":true,"tags":["tag:github"]}}},"expirySeconds":1800}' \
-            https://api.tailscale.com/api/v2/tailnet/-/keys | python3 -c 'import json,sys;print(json.load(sys.stdin).get("key",""))')"
-          [ -n "$KEY" ] || { echo "FAIL: mint key"; exit 1; }
-          echo "::add-mask::$KEY"
-          sudo tailscale up --authkey="$KEY" --hostname="ci-infisical-iac-$GITHUB_RUN_ID" --accept-routes=false --accept-dns=false
+        uses: link-seek/tailnet@main
+        with:
+          oauth_credentials: ${{ secrets.TS_OAUTH_CREDENTIALS }}
+          hostname: ci-infisical-iac-${{ github.run_id }}
       - name: kubeconfig（CI token，不再依赖 Talos CA）
         env:
           CI_KUBE_TOKEN: ${{ secrets.CI_KUBE_TOKEN }}
