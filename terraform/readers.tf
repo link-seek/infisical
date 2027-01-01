@@ -8,10 +8,6 @@
 #   identityId Secret = infisical-identity-<key>（key: identityId；apply 后由 CI 写入）
 locals {
   readers = {
-    boss-test = {
-      project_slug = "platform-opencode-boss-test"
-      namespace    = "opencode-boss-test"
-    }
     cognee = {
       project_slug = "platform-cognee"
       namespace    = "cognee-trial"
